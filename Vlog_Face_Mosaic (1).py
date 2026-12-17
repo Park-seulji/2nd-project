@@ -1,0 +1,534 @@
+print("프로그램 시작")
+
+import onnxruntime as ort
+
+print("ONNX Runtime 불러오기 완료")
+
+from huggingface_hub import hf_hub_download
+from pathlib import Path
+from tqdm.auto import tqdm
+import cv2
+import numpy as np
+from insightface.app import FaceAnalysis
+import tkinter as tk
+from tkinter import filedialog
+
+
+# YOLO 얼굴 검출 모델 불러오기
+weights = hf_hub_download(
+    "deepghs/yolo-face",
+    "yolov8n-face/model.onnx"
+)
+
+providers = ["CPUExecutionProvider"]
+
+model = ort.InferenceSession(
+    weights,
+    providers=providers
+)
+
+inp = model.get_inputs()[0]
+
+print(model.get_providers(), inp.shape)
+
+
+# 얼굴 특징 추출 모델 불러오기
+face_app = FaceAnalysis(
+    name="buffalo_l",
+    providers=providers
+)
+
+# CPU 사용
+ctx_id = -1
+
+face_app.prepare(
+    ctx_id=ctx_id,
+    det_size=(640, 640)
+)
+
+print("얼굴 특징 추출 모델 준비 완료")
+
+
+# 영상 분석 설정
+MIN_DURATION_SEC = 2
+CONF = 0.20
+
+
+# 얼굴 검출
+def detect(frame):
+    h, w = frame.shape[:2]
+
+    H, W = [
+        v if isinstance(v, int) else 640
+        for v in inp.shape[-2:]
+    ]
+
+    scale = min(W / w, H / h)
+
+    nw, nh = round(w * scale), round(h * scale)
+
+    x, y = (W - nw) // 2, (H - nh) // 2
+
+    canvas = np.full((H, W, 3), 114, np.uint8)
+
+    canvas[y:y + nh, x:x + nw] = cv2.resize(
+        frame,
+        (nw, nh)
+    )
+
+    blob = cv2.dnn.blobFromImage(
+        canvas,
+        1 / 255.,
+        swapRB=True
+    )
+
+    pred = model.run(
+        None,
+        {inp.name: blob}
+    )[0][0]
+
+    if pred.shape[0] == 5:
+        pred = pred.T
+
+    assert pred.shape[1] == 5, pred.shape
+
+    rects, scores = [], []
+
+    for cx, cy, bw, bh, score in pred[pred[:, 4] >= CONF]:
+
+        l = max(0, round((cx - bw / 2 - x) / scale))
+        t = max(0, round((cy - bh / 2 - y) / scale))
+        r = min(w, round((cx + bw / 2 - x) / scale))
+        b = min(h, round((cy + bh / 2 - y) / scale))
+
+        if r > l and b > t:
+            rects.append([l, t, r - l, b - t])
+            scores.append(float(score))
+
+    if not rects:
+        return []
+
+    ids = cv2.dnn.NMSBoxes(
+        rects,
+        scores,
+        CONF,
+        .45
+    )
+
+    return sorted(
+        [l, t, l + rw, t + rh]
+        for l, t, rw, rh in (
+            rects[k]
+            for k in np.asarray(ids).flatten()
+        )
+    )
+
+
+# 얼굴 영역에서 특징값 추출
+def extract_face_feature(frame, box):
+    x1, y1, x2, y2 = box
+
+    h, w = frame.shape[:2]
+
+    # 얼굴 주변에 여유 공간 추가
+    pad_x = int((x2 - x1) * 0.2)
+    pad_y = int((y2 - y1) * 0.2)
+
+    # 영상 범위를 벗어나지 않도록 조정
+    x1 = max(0, x1 - pad_x)
+    y1 = max(0, y1 - pad_y)
+    x2 = min(w, x2 + pad_x)
+    y2 = min(h, y2 + pad_y)
+
+    face_img = frame[y1:y2, x1:x2]
+
+    if face_img.size == 0:
+        return None
+
+    # 얼굴 특징 추출
+    faces = face_app.get(face_img)
+
+    if not faces:
+        return None
+
+    # 가장 큰 얼굴의 특징값 반환
+    face = max(
+        faces,
+        key=lambda f: (
+            (f.bbox[2] - f.bbox[0]) *
+            (f.bbox[3] - f.bbox[1])
+        )
+    )
+
+    return face.embedding
+
+
+# 두 얼굴 특징값의 유사도 계산
+def compare_faces(feature1, feature2):
+    feature1 = feature1 / (np.linalg.norm(feature1) + 1e-10)
+    feature2 = feature2 / (np.linalg.norm(feature2) + 1e-10)
+
+    return float(np.dot(feature1, feature2))
+
+
+# 얼굴 특징값을 비교해서 사람 번호 부여
+def assign_person(
+    feature,
+    people,
+    used_ids=None,
+    threshold=0.45,
+    update_features=True
+):
+
+    if feature is None:
+        return None
+
+    best_id = None
+    best_score = -1
+
+    # 기존 사람들의 얼굴 특징 비교
+    for person_id, data in people.items():
+
+        if used_ids is not None and person_id in used_ids:
+            continue
+
+        representative = np.mean(
+            data["features"],
+            axis=0
+        )
+
+        score = compare_faces(
+            feature,
+            representative
+        )
+
+        if score > best_score:
+            best_score = score
+            best_id = person_id
+
+    # 기존 사람과 유사도가 충분히 높으면 기존 번호 사용
+    if best_id is not None and best_score >= threshold:
+
+        if update_features:
+            people[best_id]["features"].append(feature)
+
+            people[best_id]["features"] = (
+                people[best_id]["features"][-30:]
+            )
+
+        return best_id
+
+    # 영상 분석 단계에서만 새로운 사람 등록
+    if not update_features:
+        return None
+
+    new_id = max(people.keys(), default=0) + 1
+
+    people[new_id] = {
+        "features": [feature],
+        "frames": 0
+    }
+
+    return new_id
+
+
+# 동영상 전체를 분석해서 사람별 얼굴 정보 수집
+def analyze_faces(video_path):
+
+    cap = cv2.VideoCapture(str(video_path))
+
+    if not cap.isOpened():
+        raise ValueError("동영상을 열 수 없습니다.")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    if fps <= 0:
+        cap.release()
+        raise ValueError("영상의 FPS 정보를 읽을 수 없습니다.")
+
+    # 영상에서 초당 약 3장씩 분석
+    sample_interval = max(1, round(fps / 3))
+
+    people = {}
+    frame_idx = 0
+
+    print("동영상 얼굴 분석 시작")
+
+    with tqdm(total=total_frames) as pbar:
+
+        while True:
+            ret, frame = cap.read()
+
+            if not ret:
+                break
+
+            # 설정한 간격의 프레임만 분석
+            if frame_idx % sample_interval == 0:
+
+                boxes = detect(frame)
+
+                # 같은 프레임에서 중복 번호 방지
+                used_ids = set()
+
+                for box in boxes:
+
+                    feature = extract_face_feature(frame, box)
+
+                    person_id = assign_person(
+                        feature,
+                        people,
+                        used_ids=used_ids
+                    )
+
+                    if person_id is None:
+                        continue
+
+                    used_ids.add(person_id)
+
+                    person = people[person_id]
+
+                    # 등장 프레임 수 기록
+                    person["frames"] += 1
+
+                    # 최초 등장 및 마지막 등장 시간
+                    current_time = frame_idx / fps
+
+                    if "first_seen" not in person:
+                        person["first_seen"] = current_time
+
+                    person["last_seen"] = current_time
+
+                    # 가장 크게 검출된 얼굴 이미지 저장
+                    x1, y1, x2, y2 = box
+
+                    face_img = frame[y1:y2, x1:x2].copy()
+
+                    face_area = (x2 - x1) * (y2 - y1)
+
+                    if face_area > person.get("best_area", 0):
+                        person["best_area"] = face_area
+                        person["best_face"] = face_img
+
+            frame_idx += 1
+            pbar.update(1)
+
+    cap.release()
+
+    # 실제 분석된 프레임을 기준으로 등장 시간 계산
+    for person in people.values():
+        person["duration"] = (
+            person["last_seen"] - person["first_seen"]
+            + sample_interval / fps
+        )
+
+    # 최소 등장 시간 이상인 사람만 남김
+    visible_people = {
+        person_id: data
+        for person_id, data in people.items()
+        if data["duration"] >= MIN_DURATION_SEC
+    }
+
+    print("얼굴 분석 완료")
+    print("전체 인식 인원:", len(people))
+    print("2초 이상 등장한 인원:", len(visible_people))
+
+    return visible_people
+
+
+# 분석된 사람 목록을 화면에 표시하고 모자이크 제외 대상 선택
+def select_people(people):
+
+    selected_ids = set()
+
+    print("모자이크에서 제외할 사람을 선택하세요.")
+    print("선택하지 않으면 모든 사람을 모자이크합니다.")
+
+    for person_id, data in people.items():
+
+        print(f"\n사람 {person_id}")
+        print(f"등장 시간: 약 {data['duration']:.1f}초")
+
+        # 대표 얼굴 이미지 표시
+        if data.get("best_face") is not None:
+            cv2.imshow(
+                f"Person {person_id}",
+                data["best_face"]
+            )
+
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+
+        answer = input(
+            f"사람 {person_id}을(를) 모자이크에서 제외할까요? (y/n): "
+        ).strip().lower()
+
+        if answer == "y":
+            selected_ids.add(person_id)
+
+    print("\n모자이크 제외 대상:", sorted(selected_ids))
+
+    return selected_ids
+
+
+# 영상 파일 선택
+root = tk.Tk()
+root.withdraw()
+
+file_path = filedialog.askopenfilename(
+    title="분석할 영상 선택",
+    filetypes=[
+        ("Video files", "*.mp4 *.avi *.mov *.mkv")
+    ]
+)
+
+root.destroy()
+
+assert file_path, "영상을 선택하지 않았습니다."
+
+source = Path(file_path).resolve()
+
+
+# 모자이크 처리 함수
+def hide(frame, box):
+    x, y, r, b = box
+
+    h, w = frame.shape[:2]
+
+    dx = int((r - x) * 0.08) + 2
+    dy = int((b - y) * 0.06) + 2
+
+    roi = frame[
+        max(0, y - dy):min(h, b + dy),
+        max(0, x - dx):min(w, r + dx)
+    ]
+
+    if roi.size:
+        step = max(6, round(max(roi.shape[:2]) / 8))
+
+        for row in range(0, roi.shape[0], step):
+            for col in range(0, roi.shape[1], step):
+
+                tile = roi[
+                    row:row + step,
+                    col:col + step
+                ]
+
+                tile[:] = tile.mean(axis=(0, 1))
+
+
+# 분석 단계에서 저장한 사람 정보를 이용해 모자이크 처리
+def process_video(video_path, people, selected_ids):
+
+    cap = cv2.VideoCapture(str(video_path))
+
+    if not cap.isOpened():
+        raise ValueError("동영상을 열 수 없습니다.")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    if fps <= 0 or width <= 0 or height <= 0:
+        cap.release()
+        raise ValueError("영상 정보를 올바르게 읽을 수 없습니다.")
+
+    output_path = str(
+        Path(video_path).with_name(
+            Path(video_path).stem + "_mosaic_result.mp4"
+        )
+    )
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+
+    writer = cv2.VideoWriter(
+        output_path,
+        fourcc,
+        fps,
+        (width, height)
+    )
+
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError(
+            "결과 영상 저장을 시작할 수 없습니다. 코덱을 확인하세요."
+        )
+
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    print("영상 모자이크 처리 시작")
+    print("분석된 사람 ID:", list(people.keys()))
+    print("모자이크 제외 ID:", selected_ids)
+
+    with tqdm(total=total_frames) as pbar:
+
+        while True:
+            ret, frame = cap.read()
+
+            if not ret:
+                break
+
+            boxes = detect(frame)
+            used_ids = set()
+
+            for box in boxes:
+
+                feature = extract_face_feature(frame, box)
+
+                person_id = assign_person(
+                    feature,
+                    people,
+                    used_ids=used_ids,
+                    update_features=False
+                )
+
+                # ID를 찾지 못한 얼굴은 일단 모자이크
+                if person_id is None:
+                    hide(frame, box)
+                    continue
+
+                used_ids.add(person_id)
+
+                # 제외 대상으로 선택하지 않은 사람은 모자이크
+                if person_id not in selected_ids:
+                    hide(frame, box)
+
+            writer.write(frame)
+            pbar.update(1)
+
+    cap.release()
+    writer.release()
+
+    if not Path(output_path).exists():
+        raise RuntimeError("결과 영상 파일이 생성되지 않았습니다.")
+
+    print("모자이크 처리 완료:", output_path)
+
+    print(
+        "파일 크기:",
+        round(
+            Path(output_path).stat().st_size / (1024 * 1024),
+            2
+        ),
+        "MB"
+    )
+
+    return output_path
+
+
+# 1. 동영상 얼굴 분석
+people = analyze_faces(source)
+
+# 2. 모자이크 제외 대상 선택
+selected_ids = select_people(people)
+
+# 3. 모자이크 처리
+output_path = process_video(
+    source,
+    people,
+    selected_ids
+)
+
+# 4. 결과 확인
+print("최종 결과 영상:", output_path)
+print("파일 존재 여부:", Path(output_path).exists())

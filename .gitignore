@@ -1,0 +1,12 @@
+
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.onnx
+*.pth
+*.pt
+*.xlsx
+__pycache__/
+.venv/
+venv/
