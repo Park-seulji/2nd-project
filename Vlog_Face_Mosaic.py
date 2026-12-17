@@ -12,6 +12,7 @@ import numpy as np
 from insightface.app import FaceAnalysis
 import tkinter as tk
 from tkinter import filedialog
+from PIL import Image, ImageTk
 
 
 # YOLO 얼굴 검출 모델 불러오기
@@ -171,6 +172,27 @@ def compare_faces(feature1, feature2):
     return float(np.dot(feature1, feature2))
 
 
+# 두 얼굴 영역의 위치 유사도(IoU) 계산
+def compare_boxes(box1, box2):
+
+    x1 = max(box1[0], box2[0])
+    y1 = max(box1[1], box2[1])
+    x2 = min(box1[2], box2[2])
+    y2 = min(box1[3], box2[3])
+
+    intersection = max(0, x2 - x1) * max(0, y2 - y1)
+
+    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
+    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
+
+    union = area1 + area2 - intersection
+
+    if union <= 0:
+        return 0.0
+
+    return intersection / union
+
+
 # 얼굴 특징값을 비교해서 사람 번호 부여
 def assign_person(
     feature,
@@ -186,25 +208,28 @@ def assign_person(
     best_id = None
     best_score = -1
 
-    # 기존 사람들의 얼굴 특징 비교
+    # 기존 사람들의 얼굴 특징값과 각각 비교
     for person_id, data in people.items():
 
         if used_ids is not None and person_id in used_ids:
             continue
 
-        representative = np.mean(
-            data["features"],
-            axis=0
-        )
+        for saved_feature in data["features"]:
 
-        score = compare_faces(
-            feature,
-            representative
-        )
+            score = compare_faces(
+                feature,
+                saved_feature
+            )
 
-        if score > best_score:
-            best_score = score
-            best_id = person_id
+            if score > best_score:
+                best_score = score
+                best_id = person_id
+
+        # 모든 비교가 끝난 후 최고 유사도 출력
+        print(
+            f"가장 높은 얼굴 유사도 : {best_score:.3f}, "
+            f"비교 대상 ID: {best_id}"
+        )
 
     # 기존 사람과 유사도가 충분히 높으면 기존 번호 사용
     if best_id is not None and best_score >= threshold:
@@ -218,7 +243,7 @@ def assign_person(
 
         return best_id
 
-    # 영상 분석 단계에서만 새로운 사람 등록
+    # 새로운 사람 등록은 분석 단계에서만 수행
     if not update_features:
         return None
 
@@ -230,6 +255,7 @@ def assign_person(
     }
 
     return new_id
+
 
 
 # 동영상 전체를 분석해서 사람별 얼굴 정보 수집
@@ -337,38 +363,90 @@ def analyze_faces(video_path):
 
 
 # 분석된 사람 목록을 화면에 표시하고 모자이크 제외 대상 선택
+
 def select_people(people):
 
     selected_ids = set()
+    check_vars = []
 
-    print("모자이크에서 제외할 사람을 선택하세요.")
-    print("선택하지 않으면 모든 사람을 모자이크합니다.")
+    window = tk.Tk()
+    window.title("모자이크 제외 대상 선택")
+    window.geometry("750x650")
+
+    title = tk.Label(
+        window,
+        text="모자이크에서 제외할 사람을 선택하세요.",
+        font=("맑은 고딕", 14, "bold")
+    )
+    title.pack(pady=10)
+
+    # 사람 목록을 표시할 영역
+    list_frame = tk.Frame(window)
+    list_frame.pack(fill="both", expand=True)
 
     for person_id, data in people.items():
 
-        print(f"\n사람 {person_id}")
-        print(f"등장 시간: 약 {data['duration']:.1f}초")
+        person_frame = tk.Frame(
+            list_frame,
+            relief="groove",
+            borderwidth=1,
+            padx=10,
+            pady=5
+        )
+        person_frame.pack(fill="x", padx=10, pady=5)
+
+        var = tk.BooleanVar(value=False)
+        check_vars.append((person_id, var))
+
+        checkbox = tk.Checkbutton(
+            person_frame,
+            text=f"사람 {person_id} (약 {data['duration']:.1f}초)",
+            variable=var,
+            font=("맑은 고딕", 11)
+        )
+        checkbox.pack(side="left")
 
         # 대표 얼굴 이미지 표시
         if data.get("best_face") is not None:
-            cv2.imshow(
-                f"Person {person_id}",
-                data["best_face"]
+
+            face = cv2.cvtColor(
+                data["best_face"],
+                cv2.COLOR_BGR2RGB
             )
 
-            cv2.waitKey(0)
-            cv2.destroyAllWindows()
+            face_image = Image.fromarray(face)
+            face_image.thumbnail((100, 100))
 
-        answer = input(
-            f"사람 {person_id}을(를) 모자이크에서 제외할까요? (y/n): "
-        ).strip().lower()
+            photo = ImageTk.PhotoImage(face_image)
 
-        if answer == "y":
-            selected_ids.add(person_id)
+            image_label = tk.Label(person_frame, image=photo)
+            image_label.image = photo
+            image_label.pack(side="right")
 
-    print("\n모자이크 제외 대상:", sorted(selected_ids))
+    def finish():
+
+        for person_id, var in check_vars:
+            if var.get():
+                selected_ids.add(person_id)
+
+        window.destroy()
+
+    button = tk.Button(
+        window,
+        text="선택 완료",
+        command=finish,
+        font=("맑은 고딕", 12),
+        padx=20,
+        pady=5
+    )
+    button.pack(pady=15)
+
+    window.mainloop()
+
+    print("모자이크 제외 대상:", sorted(selected_ids))
 
     return selected_ids
+
 
 
 # 영상 파일 선택
@@ -417,6 +495,7 @@ def hide(frame, box):
                 tile[:] = tile.mean(axis=(0, 1))
 
 
+
 # 분석 단계에서 저장한 사람 정보를 이용해 모자이크 처리
 def process_video(video_path, people, selected_ids):
 
@@ -460,6 +539,12 @@ def process_video(video_path, people, selected_ids):
     print("분석된 사람 ID:", list(people.keys()))
     print("모자이크 제외 ID:", selected_ids)
 
+    # 이전 얼굴 위치와 ID 저장
+    previous_faces = {}
+
+    # 얼굴이 사라져도 추적 정보를 유지할 프레임 수
+    MAX_MISSING_FRAMES = 15
+
     with tqdm(total=total_frames) as pbar:
 
         while True:
@@ -470,11 +555,13 @@ def process_video(video_path, people, selected_ids):
 
             boxes = detect(frame)
             used_ids = set()
+            current_faces = {}
 
             for box in boxes:
 
                 feature = extract_face_feature(frame, box)
 
+                # 1. 얼굴 특징값으로 기존 ID 검색
                 person_id = assign_person(
                     feature,
                     people,
@@ -482,16 +569,64 @@ def process_video(video_path, people, selected_ids):
                     update_features=False
                 )
 
-                # ID를 찾지 못한 얼굴은 일단 모자이크
+                # 2. 얼굴 특징값으로 ID를 찾지 못하면
+                # 이전 얼굴 위치를 이용해 보조적으로 검색
+                if person_id is None:
+
+                    best_id = None
+                    best_iou = 0
+
+                    for old_id, data in previous_faces.items():
+
+                        if old_id in used_ids:
+                            continue
+
+                        if data["missing"] > MAX_MISSING_FRAMES:
+                            continue
+
+                        iou = compare_boxes(
+                            box,
+                            data["box"]
+                        )
+
+                        if iou > best_iou:
+                            best_iou = iou
+                            best_id = old_id
+
+                    if best_id is not None and best_iou >= 0.3:
+                        person_id = best_id
+
+                # 3. ID를 찾지 못한 얼굴은 모자이크
                 if person_id is None:
                     hide(frame, box)
                     continue
 
                 used_ids.add(person_id)
 
-                # 제외 대상으로 선택하지 않은 사람은 모자이크
+                # 현재 얼굴 위치와 ID 저장
+                current_faces[person_id] = {
+                    "box": box,
+                    "missing": 0
+                }
+
+                # 4. 제외 대상으로 선택하지 않은 사람은 모자이크
                 if person_id not in selected_ids:
                     hide(frame, box)
+
+            # 5. 이전에 인식한 얼굴 정보 유지
+            for old_id, data in previous_faces.items():
+
+                if old_id not in current_faces:
+
+                    missing = data["missing"] + 1
+
+                    if missing <= MAX_MISSING_FRAMES:
+                        current_faces[old_id] = {
+                            "box": data["box"],
+                            "missing": missing
+                        }
+
+            previous_faces = current_faces
 
             writer.write(frame)
             pbar.update(1)
@@ -514,6 +649,7 @@ def process_video(video_path, people, selected_ids):
     )
 
     return output_path
+
 
 
 # 1. 동영상 얼굴 분석
