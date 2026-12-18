@@ -541,9 +541,17 @@ def process_video(video_path, people, selected_ids):
 
     # 이전 얼굴 위치와 ID 저장
     previous_faces = {}
+    # 모자이크 제외 대상의 ID 저장
+    protected_ids = set(selected_ids)
+
+    # 이전 프레임의 화면 정보 저장
+    previous_gray = None
+
+    # 장면 전환 감지 기준값
+    SCENE_CHANGE_THRESHOLD = 0.35
 
     # 얼굴이 사라져도 추적 정보를 유지할 프레임 수
-    MAX_MISSING_FRAMES = 15
+    MAX_MISSING_FRAMES = 5
 
     with tqdm(total=total_frames) as pbar:
 
@@ -552,6 +560,22 @@ def process_video(video_path, people, selected_ids):
 
             if not ret:
                 break
+
+            # 현재 프레임을 흑백으로 변환
+            current_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+            # 이전 프레임과 현재 프레임 비교
+            if previous_gray is not None:
+                difference = cv2.absdiff(previous_gray, current_gray)
+                # 화면 전체의 평균 차이 계산
+                change_ratio = np.mean(difference) / 255.0
+                # 장면 전환 감지
+                if change_ratio > SCENE_CHANGE_THRESHOLD:
+                    with open("scene_change_log.txt", "a", encoding="utf-8") as f:
+                        f.write(f"장면 전환 감지 - 프레임: {int(cap.get(cv2.CAP_PROP_POS_FRAMES))}\n")
+                    previous_faces.clear()
+            # 현재 프레임 정보 저장
+            previous_gray = current_gray.copy()
 
             boxes = detect(frame)
             used_ids = set()
@@ -566,6 +590,7 @@ def process_video(video_path, people, selected_ids):
                     feature,
                     people,
                     used_ids=used_ids,
+                    threshold=0.45,
                     update_features=False
                 )
 
@@ -588,13 +613,16 @@ def process_video(video_path, people, selected_ids):
                             box,
                             data["box"]
                         )
+                        # 모자이크 제외 대상은 위치 유사도 기준 완화
+                        iou_threshold = 0.20 if old_id in protected_ids else 0.30
 
-                        if iou > best_iou:
+                        if iou >= iou_threshold and iou > best_iou:
                             best_iou = iou
                             best_id = old_id
 
-                    if best_id is not None and best_iou >= 0.3:
+                    if best_id is not None:
                         person_id = best_id
+                        print(f"이전 위치로 ID 복구: 사람 {person_id}")
 
                 # 3. ID를 찾지 못한 얼굴은 모자이크
                 if person_id is None:
@@ -610,10 +638,10 @@ def process_video(video_path, people, selected_ids):
                 }
 
                 # 4. 제외 대상으로 선택하지 않은 사람은 모자이크
-                if person_id not in selected_ids:
+                if person_id not in protected_ids:
                     hide(frame, box)
 
-            # 5. 이전에 인식한 얼굴 정보 유지
+            # 5. 이전에 인식한 얼굴 정보 유지 및 모자이크 처리
             for old_id, data in previous_faces.items():
 
                 if old_id not in current_faces:
@@ -621,8 +649,14 @@ def process_video(video_path, people, selected_ids):
                     missing = data["missing"] + 1
 
                     if missing <= MAX_MISSING_FRAMES:
+                        old_box = data["box"]
+                        # 모자이크 제외 대상이 아닌 사람은
+                        #  이전 얼굴 위치에도 모자이크 적용
+                        if old_id not in protected_ids:
+                            hide(frame, old_box)
+
                         current_faces[old_id] = {
-                            "box": data["box"],
+                            "box": old_box,
                             "missing": missing
                         }
 
