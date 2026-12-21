@@ -364,6 +364,7 @@ def analyze_faces(video_path):
 
 # 분석된 사람 목록을 화면에 표시하고 모자이크 제외 대상 선택
 
+
 def select_people(people):
 
     selected_ids = set()
@@ -372,6 +373,7 @@ def select_people(people):
     window = tk.Tk()
     window.title("모자이크 제외 대상 선택")
     window.geometry("750x650")
+    window.minsize(600, 450)
 
     title = tk.Label(
         window,
@@ -380,10 +382,66 @@ def select_people(people):
     )
     title.pack(pady=10)
 
-    # 사람 목록을 표시할 영역
-    list_frame = tk.Frame(window)
-    list_frame.pack(fill="both", expand=True)
+    # 사람 목록 영역
+    list_container = tk.Frame(window)
+    list_container.pack(
+        fill="both",
+        expand=True,
+        padx=10,
+        pady=5
+    )
 
+    canvas = tk.Canvas(
+        list_container,
+        highlightthickness=0
+    )
+
+    scrollbar = tk.Scrollbar(
+        list_container,
+        orient="vertical",
+        command=canvas.yview
+    )
+
+    canvas.configure(
+        yscrollcommand=scrollbar.set
+    )
+
+    scrollbar.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+
+    # 스크롤할 내부 프레임
+    list_frame = tk.Frame(canvas)
+
+    canvas_window = canvas.create_window(
+        (0, 0),
+        window=list_frame,
+        anchor="nw"
+    )
+
+    # 내부 목록 크기 변경 시 스크롤 영역 갱신
+    def update_scroll(event):
+        canvas.configure(
+            scrollregion=canvas.bbox("all")
+        )
+
+    # 창 너비에 맞춰 목록 너비 조정
+    def update_width(event):
+        canvas.itemconfigure(
+            canvas_window,
+            width=event.width
+        )
+
+    list_frame.bind(
+        "<Configure>",
+        update_scroll
+    )
+
+    canvas.bind(
+        "<Configure>",
+        update_width
+    )
+
+    # 사람 목록 표시
     for person_id, data in people.items():
 
         person_frame = tk.Frame(
@@ -393,7 +451,12 @@ def select_people(people):
             padx=10,
             pady=5
         )
-        person_frame.pack(fill="x", padx=10, pady=5)
+
+        person_frame.pack(
+            fill="x",
+            padx=5,
+            pady=5
+        )
 
         var = tk.BooleanVar(value=False)
         check_vars.append((person_id, var))
@@ -404,6 +467,7 @@ def select_people(people):
             variable=var,
             font=("맑은 고딕", 11)
         )
+
         checkbox.pack(side="left")
 
         # 대표 얼굴 이미지 표시
@@ -419,34 +483,66 @@ def select_people(people):
 
             photo = ImageTk.PhotoImage(face_image)
 
-            image_label = tk.Label(person_frame, image=photo)
+            image_label = tk.Label(
+                person_frame,
+                image=photo
+            )
+
             image_label.image = photo
             image_label.pack(side="right")
 
+    # 목록 생성 후 스크롤 영역 갱신
+    window.update_idletasks()
+
+    canvas.configure(
+        scrollregion=canvas.bbox("all")
+    )
+
+    # 마우스 휠 스크롤
+    def mouse_scroll(event):
+        canvas.yview_scroll(
+            int(-1 * (event.delta / 120)),
+            "units"
+        )
+
+    canvas.bind_all(
+        "<MouseWheel>",
+        mouse_scroll
+    )
+
+    # 선택 완료
     def finish():
 
         for person_id, var in check_vars:
             if var.get():
                 selected_ids.add(person_id)
 
+        canvas.unbind_all("<MouseWheel>")
         window.destroy()
 
+    # 선택 완료 버튼 고정
+    button_frame = tk.Frame(window)
+    button_frame.pack(
+        fill="x",
+        pady=10
+    )
+
     button = tk.Button(
-        window,
+        button_frame,
         text="선택 완료",
         command=finish,
         font=("맑은 고딕", 12),
         padx=20,
         pady=5
     )
-    button.pack(pady=15)
+
+    button.pack()
 
     window.mainloop()
 
     print("모자이크 제외 대상:", sorted(selected_ids))
 
     return selected_ids
-
 
 
 # 영상 파일 선택
@@ -547,8 +643,10 @@ def process_video(video_path, people, selected_ids):
     # 이전 프레임의 화면 정보 저장
     previous_gray = None
 
+    scene_changed = False
+
     # 장면 전환 감지 기준값
-    SCENE_CHANGE_THRESHOLD = 0.35
+    SCENE_CHANGE_THRESHOLD = 0.55
 
     # 얼굴이 사라져도 추적 정보를 유지할 프레임 수
     MAX_MISSING_FRAMES = 5
@@ -566,13 +664,33 @@ def process_video(video_path, people, selected_ids):
 
             # 이전 프레임과 현재 프레임 비교
             if previous_gray is not None:
-                difference = cv2.absdiff(previous_gray, current_gray)
-                # 화면 전체의 평균 차이 계산
-                change_ratio = np.mean(difference) / 255.0
+
+                 # 화면 크기를 줄여 비교 속도 개선
+                small_previous = cv2.resize(
+                    previous_gray, (160, 90)
+                )
+
+                small_current = cv2.resize(
+                    current_gray, (160, 90) 
+                )
+
+                difference = cv2.absdiff(
+                    small_previous,
+                    small_current
+                )
+                # 일정 수준 이상 차이가 나는 픽셀 비율
+                change_ratio = np.mean(difference > 40)
                 # 장면 전환 감지
+                scene_changed = False
+
                 if change_ratio > SCENE_CHANGE_THRESHOLD:
-                    with open("scene_change_log.txt", "a", encoding="utf-8") as f:
-                        f.write(f"장면 전환 감지 - 프레임: {int(cap.get(cv2.CAP_PROP_POS_FRAMES))}\n")
+                    scene_changed = True
+
+                    print(
+                        f"장면 전환 감지: "
+                        f"{int(cap.get(cv2.CAP_PROP_POS_FRAMES))}"
+                    )
+                    # 이전 장면의 얼굴 위치 정보 초기화
                     previous_faces.clear()
             # 현재 프레임 정보 저장
             previous_gray = current_gray.copy()
@@ -596,33 +714,33 @@ def process_video(video_path, people, selected_ids):
 
                 # 2. 얼굴 특징값으로 ID를 찾지 못하면
                 # 이전 얼굴 위치를 이용해 보조적으로 검색
-                if person_id is None:
+                if person_id is None and not scene_changed:
 
                     best_id = None
                     best_iou = 0
 
                     for old_id, data in previous_faces.items():
-
                         if old_id in used_ids:
                             continue
-
                         if data["missing"] > MAX_MISSING_FRAMES:
                             continue
-
                         iou = compare_boxes(
                             box,
                             data["box"]
                         )
+
                         # 모자이크 제외 대상은 위치 유사도 기준 완화
-                        iou_threshold = 0.20 if old_id in protected_ids else 0.30
+                        iou_threshold = (
+                            0.20 if old_id in protected_ids else 0.30
+                        )
 
                         if iou >= iou_threshold and iou > best_iou:
                             best_iou = iou
                             best_id = old_id
-
                     if best_id is not None:
                         person_id = best_id
                         print(f"이전 위치로 ID 복구: 사람 {person_id}")
+
 
                 # 3. ID를 찾지 못한 얼굴은 모자이크
                 if person_id is None:
@@ -642,23 +760,20 @@ def process_video(video_path, people, selected_ids):
                     hide(frame, box)
 
             # 5. 이전에 인식한 얼굴 정보 유지 및 모자이크 처리
-            for old_id, data in previous_faces.items():
-
-                if old_id not in current_faces:
-
-                    missing = data["missing"] + 1
-
-                    if missing <= MAX_MISSING_FRAMES:
-                        old_box = data["box"]
-                        # 모자이크 제외 대상이 아닌 사람은
-                        #  이전 얼굴 위치에도 모자이크 적용
-                        if old_id not in protected_ids:
-                            hide(frame, old_box)
-
-                        current_faces[old_id] = {
-                            "box": old_box,
-                            "missing": missing
-                        }
+            if not scene_changed:
+                for old_id, data in previous_faces.items():
+                    if old_id not in current_faces:
+                        missing = data["missing"] + 1
+                        if missing <= MAX_MISSING_FRAMES:
+                            old_box = data["box"]
+                            # 모자이크 제외 대상이 아닌 사람은
+                            # 이전 얼굴 위치에도 모자이크 적용
+                            if old_id not in protected_ids:
+                                hide(frame, old_box)
+                            current_faces[old_id] = {
+                                "box": old_box,
+                                "missing": missing
+                            }    
 
             previous_faces = current_faces
 
