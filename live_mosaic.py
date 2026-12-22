@@ -11,6 +11,8 @@ import numpy as np
 import requests
 
 from model_path import yolo_path
+from face_detection import extract_face_feature
+from face_matching import compare_faces
 
 
 def camera_url(address):
@@ -72,38 +74,136 @@ class Tracks:
         self.seq = 0
         self.old = {}
         self.visible = set()
-    def step(self, boxes, gap=False):
+        self.people = {}
+        self.missing = {}
+
+    def step(self, boxes, frame, gap=False):
         if gap:
             self.old.clear()
-        links = [[k for k,b in self.old.items() if iou(b,x)>.23] for x in boxes]
-        flat = [k for group in links for k in group]
+            self.missing.clear()
+
         result = {}
-        for j,x in enumerate(boxes):
-            k = links[j][0] if len(links[j])==1 else None
-            if k is None or flat.count(k)!=1 or iou(self.old[k],x)<.42:
-                self.seq += 1
-                k = self.seq
-            if any(i!=j and iou(x,y)>.06 for i,y in enumerate(boxes)):
-                self.visible.discard(k)
-            result[k] = x
-        self.visible.intersection_update(result)
-        self.old = result
+        used_ids = set()
+
+        # 현재 검출된 얼굴의 특징값 추출
+        for box in boxes:
+            feature = extract_face_feature(frame, box)
+
+            best_id = None
+            best_score = -1
+
+            # 기존 인물의 특징값과 비교
+            if feature is not None:
+                for person_id, features in self.people.items():
+                    if person_id in used_ids:
+                        continue
+
+                    score = max(
+                        compare_faces(feature, old_feature)
+                        for old_feature in features
+                    )
+
+                    if score > best_score:
+                        best_score = score
+                        best_id = person_id
+
+            # 특징값으로 기존 인물 확인
+            if best_id is not None and best_score >= 0.45:
+                person_id = best_id
+
+            else:
+                # 이전 위치와 비교
+                candidates = [
+                    (iou(old_box, box), old_id)
+                    for old_id, old_box in self.old.items()
+                    if old_id not in used_ids
+                    and self.missing.get(old_id, 0) <= 1.5
+                ]
+
+                candidates.sort(reverse=True)
+
+                if candidates and candidates[0][0] >= 0.42:
+                    person_id = candidates[0][1]
+                else:
+                    self.seq += 1
+                    person_id = self.seq
+
+            used_ids.add(person_id)
+            result[person_id] = box
+            self.missing[person_id] = 0
+
+            # 새로운 특징값 저장
+            if feature is not None:
+                features = self.people.setdefault(person_id, [])
+                features.append(feature)
+                self.people[person_id] = features[-30:]
+
+        # 검출되지 않은 인물의 마지막 위치와 시간 유지
+        now = monotonic()
+
+        for person_id in list(self.old):
+            if person_id not in result:
+                self.missing[person_id] = (
+                    self.missing.get(person_id, now) or now
+                )
+
+        # 일정 시간이 지난 위치 정보 삭제
+        for person_id in list(self.missing):
+            if person_id in result:
+                continue
+
+            if now - self.missing[person_id] > 1.5:
+                self.missing.pop(person_id, None)
+                self.old.pop(person_id, None)
+
+        # 이전 위치와 현재 위치 합치기
+        self.old.update(result)
+
         return result
 
-def paint(frame,tracks,visible,labels=True):
+
+def paint(frame, tracks, visible, labels=True):
     out = frame.copy()
-    for k,b in tracks.items():
-        if k in visible: continue
-        x,y,r,d = b
-        a,c = int((r-x)*.22),int((d-y)*.25)
-        roi = out[max(0,y-c):d+c,max(0,x-a):r+a]
-        tiny = cv2.resize(roi,(6,7),interpolation=cv2.INTER_AREA)
-        roi[:] = cv2.resize(tiny,roi.shape[1::-1],interpolation=cv2.INTER_NEAREST)
+    height, width = out.shape[:2]
+
+    for k, b in tracks.items():
+        if k in visible:
+            continue
+
+        x, y, r, d = map(int, b)
+
+        a = int((r - x) * 0.22)
+        c = int((d - y) * 0.25)
+
+        # 프레임 범위 안으로 좌표 제한
+        x1 = max(0, x - a)
+        y1 = max(0, y - c)
+        x2 = min(width, r + a)
+        y2 = min(height, d + c)
+
+        roi = out[y1:y2, x1:x2]
+
+        if roi.size == 0:
+            continue
+
+        tiny = cv2.resize(
+            roi,
+            (6, 7),
+            interpolation=cv2.INTER_AREA
+        )
+
+        out[y1:y2, x1:x2] = cv2.resize(
+            tiny,
+            (x2 - x1, y2 - y1),
+            interpolation=cv2.INTER_NEAREST
+        )
+
     if labels:
-        for k,(x,y,r,d) in tracks.items():
-            color = (100,230,80) if k in visible else (0,180,255)
-            cv2.rectangle(out,(x,y),(r,d),color,2)
-            cv2.putText(out,str(k),(x,max(18,y-5)),0,.65,color,2)
+        for k, (x, y, r, d) in tracks.items():
+            color = (100, 230, 80) if k in visible else (0, 180, 255)
+            cv2.rectangle(out, (x, y), (r, d), color, 2)
+            cv2.putText(out, str(k), (x, max(18, y - 5)), 0, .65, color, 2)
+
     return out
 
 def frames(url):
@@ -152,7 +252,7 @@ def run_live(address):
             view = cv2.resize(frame,(640,round(frame.shape[0]*640/frame.shape[1])))
             boxes = detect(view)
             now = monotonic()
-            t.step(boxes,now-last>1.2)
+            t.step(boxes, view, now-last>1.2)
             last = now
             cv2.imshow(title,paint(view,t.old,t.visible))
             key = cv2.waitKey(5)&255
