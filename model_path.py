@@ -1,4 +1,4 @@
-"""저장 영상과 실시간 모드에서 같은 YOLO 모델을 사용한다."""
+"""저장 영상 분석에 사용할 YOLO 모델 경로를 찾는다."""
 from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
 
