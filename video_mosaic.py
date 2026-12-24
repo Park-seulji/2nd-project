@@ -10,30 +10,57 @@ from tqdm.auto import tqdm
 from video_tracking import FaceTracker
 
 
+
 def hide(frame, box):
-    """얼굴 중심은 완전히 모자이크하고 타원 바깥 테두리만 부드럽게 처리한다."""
+    """얼굴 영역에 부드러운 가우시안 블러를 적용한다."""
     x, y, r, b = map(int, box)
     h, w = frame.shape[:2]
+
     if r <= x or b <= y:
         return
+
     cx, cy = (x+r)/2, (y+b)/2
     rx, ry = (r-x)*0.56 + 2, (b-y)*0.56 + 2
+
     edge = max(1, min(6, round(min(rx, ry)*0.045)))
-    left, top = max(0, int(cx-rx)-edge), max(0, int(cy-ry)-edge)
-    right, bottom = min(w, int(cx+rx)+edge+1), min(h, int(cy+ry)+edge+1)
+
+    left = max(0, int(cx-rx)-edge)
+    top = max(0, int(cy-ry)-edge)
+    right = min(w, int(cx+rx)+edge+1)
+    bottom = min(h, int(cy+ry)+edge+1)
+
     if left >= right or top >= bottom:
         return
+
     roi = frame[top:bottom, left:right]
-    height, width = roi.shape[:2]
-    step = max(6, round(max(rx, ry)/4))
-    small = cv2.resize(roi, (max(1, round(width/step)), max(1, round(height/step))),
-                       interpolation=cv2.INTER_AREA)
-    blocks = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
-    # 잘린 얼굴도 원래 중심 기준으로 계산해 화면 끝에서 가림이 밀리지 않게 한다.
+
+    # 얼굴 크기에 비례하여 부드러운 블러 적용
+    blur_size = max(15, round(min(rx, ry)*0.7))
+    if blur_size % 2 == 0:
+        blur_size += 1
+
+    blurred = cv2.GaussianBlur(
+        roi,
+        (blur_size, blur_size),
+        0
+    )
+
+    # 얼굴 타원 영역만 적용하고 테두리는 자연스럽게 혼합
     yy, xx = np.ogrid[top:bottom, left:right]
-    radius = np.sqrt(((xx+0.5-cx)/rx)**2 + ((yy+0.5-cy)/ry)**2)
-    alpha = np.clip(1 - (radius-1)*min(rx, ry)/edge, 0, 1)[..., None]
-    roi[:] = np.rint(blocks*alpha + roi*(1-alpha)).astype(np.uint8)
+    radius = np.sqrt(
+        ((xx+0.5-cx)/rx)**2 +
+        ((yy+0.5-cy)/ry)**2
+    )
+
+    alpha = np.clip(
+        1 - (radius-1)*min(rx, ry)/edge,
+        0, 1
+    )[..., None]
+
+    roi[:] = np.rint(
+        blurred*alpha + roi*(1-alpha)
+    ).astype(np.uint8)
+
 
 
 def write_masked(writer, item):
