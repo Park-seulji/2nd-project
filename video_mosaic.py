@@ -1,38 +1,46 @@
 """모자이크 처리 및 결과 영상 저장."""
 from pathlib import Path
 
+from collections import deque
+
 import cv2
+import numpy as np
 from tqdm.auto import tqdm
 
 from video_tracking import FaceTracker
 
 
-# 모자이크 처리 함수
 def hide(frame, box):
-    x, y, r, b = box
-
+    """얼굴 중심은 완전히 모자이크하고 타원 바깥 테두리만 부드럽게 처리한다."""
+    x, y, r, b = map(int, box)
     h, w = frame.shape[:2]
+    if r <= x or b <= y:
+        return
+    cx, cy = (x+r)/2, (y+b)/2
+    rx, ry = (r-x)*0.56 + 2, (b-y)*0.56 + 2
+    edge = max(1, min(6, round(min(rx, ry)*0.045)))
+    left, top = max(0, int(cx-rx)-edge), max(0, int(cy-ry)-edge)
+    right, bottom = min(w, int(cx+rx)+edge+1), min(h, int(cy+ry)+edge+1)
+    if left >= right or top >= bottom:
+        return
+    roi = frame[top:bottom, left:right]
+    height, width = roi.shape[:2]
+    step = max(6, round(max(rx, ry)/4))
+    small = cv2.resize(roi, (max(1, round(width/step)), max(1, round(height/step))),
+                       interpolation=cv2.INTER_AREA)
+    blocks = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
+    # 잘린 얼굴도 원래 중심 기준으로 계산해 화면 끝에서 가림이 밀리지 않게 한다.
+    yy, xx = np.ogrid[top:bottom, left:right]
+    radius = np.sqrt(((xx+0.5-cx)/rx)**2 + ((yy+0.5-cy)/ry)**2)
+    alpha = np.clip(1 - (radius-1)*min(rx, ry)/edge, 0, 1)[..., None]
+    roi[:] = np.rint(blocks*alpha + roi*(1-alpha)).astype(np.uint8)
 
-    dx = int((r - x) * 0.08) + 2
-    dy = int((b - y) * 0.06) + 2
 
-    roi = frame[
-        max(0, y - dy):min(h, b + dy),
-        max(0, x - dx):min(w, r + dx)
-    ]
-
-    if roi.size:
-        step = max(6, round(max(roi.shape[:2]) / 8))
-
-        for row in range(0, roi.shape[0], step):
-            for col in range(0, roi.shape[1], step):
-
-                tile = roi[
-                    row:row + step,
-                    col:col + step
-                ]
-
-                tile[:] = tile.mean(axis=(0, 1))
+def write_masked(writer, item):
+    frame, masks = item
+    for box in masks:
+        hide(frame, box)
+    writer.write(frame)
 
 
 # 분석 단계에서 저장한 사람 정보를 이용해 모자이크 처리
@@ -79,18 +87,23 @@ def process_video(video_path, people, selected_ids, on_progress=None):
     print("모자이크 제외 ID:", selected_ids)
 
     tracker = FaceTracker(fps, people, selected_ids)
+    # 약 0.3초만 보류한다. 고해상도에서는 추가 영상 버퍼를 약 64MiB로 제한한다.
+    tracker.lookahead = min(round(fps*0.30), (64*1024*1024)//(width*height*4))
+    pending = deque()
     try:
         with tqdm(total=total_frames) as pbar:
             while True:
                 ret, frame = cap.read()
                 if not ret:
                     break
-                for box in tracker.step(frame):
-                    hide(frame, box)
-                writer.write(frame)
+                pending.append((frame, tracker.step(frame)))
+                if len(pending) > tracker.lookahead:
+                    write_masked(writer, pending.popleft())
                 pbar.update(1)
                 if on_progress:
                     on_progress(pbar.n, total_frames)
+            while pending:
+                write_masked(writer, pending.popleft())
     finally:
         cap.release()
         writer.release()
