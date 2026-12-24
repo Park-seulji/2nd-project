@@ -31,9 +31,11 @@ def analyze_faces(video_path):
                         if feature is None:
                             continue
                         pid = match_person(feature, people, threshold=0.46, margin=0.04)
+
                         if pid is None or index in people[pid]["seen"]:
                             pid = len(people) + 1
                             people[pid] = {"features": [], "seen": set(), "best_area": 0}
+                            
                         person = people[pid]
                         person["seen"].add(index)
                         person["features"].append(feature)

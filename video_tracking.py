@@ -15,6 +15,8 @@ class Track:
     candidate: int | None = None
     confirmations: int = 0
     missing: int = 0
+    last_selected: int | None = None
+    grace: int = 0
 
 
 def predict_box(previous, current, box):
@@ -109,11 +111,32 @@ class FaceTracker:
             if unique:
                 track.confirmations = track.confirmations + 1 if track.candidate == pid else 1
                 track.candidate = pid
+                track.missing = 0
+
+                if track.last_selected != pid:
+                    track.last_selected = None              
+
+                if track.confirmations >= 3:
+                    track.last_selected = pid
+                    track.grace = 0
+
             else:
-                track.candidate = None
-                track.confirmations = 0
-            if track.confirmations < 3:
+                if(
+                    pid is None
+                    and track.last_selected in self.selected
+                    and track.grace < 2
+                    and i in links
+                ):
+                    track.grace += 1
+                else:
+                    track.candidate = None
+                    track.confirmations = 0
+                    track.last_selected = None
+                    track.grace = 0
+
+            if track.last_selected not in self.selected:
                 masks.append(track.box)
+ 
             updated.append(track)
 
         # 미등록 인물도 검출이 끊기면 예측한 위치에 가림을 유지한다.

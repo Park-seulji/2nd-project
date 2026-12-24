@@ -1,0 +1,26 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>영상 얼굴 모자이크</title>
+</head>
+<body>
+    <h1>영상 얼굴 모자이크</h1>
+    <p>모자이크 처리할 동영상을 업로드하세요.</p>
+
+    <form method="POST" enctype="multipart/form-data">
+        <input type="file" name="video" accept="video/*" required>
+        <button type="submit">영상 업로드</button>
+    </form>
+
+    {% if error %}
+        <p style="color: red;">{{ error }}</p>
+    {% endif %}
+
+    {% if uploaded_filename %}
+        <p>업로드 완료: {{ uploaded_filename }}</p>
+    {% endif %}
+</body>
+</html>

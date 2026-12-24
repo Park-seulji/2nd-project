@@ -93,7 +93,7 @@ def process_video(video_path, people, selected_ids):
         cap.release()
         writer.release()
 
-    if not Path(output_path).exists():
+    if not Path(output_path).exists() or Path(output_path).stat().st_size == 0:
         raise RuntimeError("결과 영상 파일이 생성되지 않았습니다.")
 
     print("모자이크 처리 완료:", output_path)
