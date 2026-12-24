@@ -31,65 +31,54 @@ def compare_boxes(box1, box2):
     return intersection / union
 
 
-# 얼굴 특징값을 비교해서 사람 번호 부여
-def assign_person(
-    feature,
-    people,
-    used_ids=None,
-    threshold=0.45,
-    update_features=True
-):
+def similarity(feature, samples):
+    """가장 가까운 특징 최대 세 개의 평균으로 한 번의 오인식 영향을 줄인다."""
+    scores = sorted((compare_faces(feature, f) for f in samples), reverse=True)
+    return float(np.mean(scores[:3]))
 
-    if feature is None:
+
+def match_person(feature, people, threshold=0.48, margin=0.06):
+    if feature is None or not people:
         return None
+    ranked = sorted(
+        ((similarity(feature, data["features"]), pid) for pid, data in people.items()),
+        reverse=True,
+    )
+    score, pid = ranked[0]
+    if not np.isfinite(score) or score < threshold:
+        return None
+    if len(ranked) > 1 and not score - ranked[1][0] >= margin:
+        return None
+    return pid
 
-    best_id = None
-    best_score = -1
 
-    # 기존 사람들의 얼굴 특징값과 각각 비교
-    for person_id, data in people.items():
-
-        if used_ids is not None and person_id in used_ids:
+def merge_people(people):
+    """함께 등장하지 않고 여러 샘플이 서로 일치하는 후보만 합친다."""
+    for pid in list(people):
+        if pid not in people:
             continue
-
-        for saved_feature in data["features"]:
-
-            score = compare_faces(
-                feature,
-                saved_feature
-            )
-
-            if score > best_score:
-                best_score = score
-                best_id = person_id
-
-        # 모든 비교가 끝난 후 최고 유사도 출력
-        print(
-            f"가장 높은 얼굴 유사도 : {best_score:.3f}, "
-            f"비교 대상 ID: {best_id}"
-        )
-
-    # 기존 사람과 유사도가 충분히 높으면 기존 번호 사용
-    if best_id is not None and best_score >= threshold:
-
-        if update_features:
-            people[best_id]["features"].append(feature)
-
-            people[best_id]["features"] = (
-                people[best_id]["features"][-30:]
-            )
-
-        return best_id
-
-    # 새로운 사람 등록은 분석 단계에서만 수행
-    if not update_features:
-        return None
-
-    new_id = max(people.keys(), default=0) + 1
-
-    people[new_id] = {
-        "features": [feature],
-        "frames": 0
-    }
-
-    return new_id
+        person = people[pid]
+        features = person["features"]
+        if len(features) < 2:
+            continue
+        for other_id in list(people):
+            if other_id <= pid:
+                continue
+            other = people[other_id]
+            if person["seen"] & other["seen"] or len(other["features"]) < 2:
+                continue
+            a = np.asarray(features)
+            b = np.asarray(other["features"])
+            a = a / (np.linalg.norm(a, axis=1, keepdims=True) + 1e-10)
+            b = b / (np.linalg.norm(b, axis=1, keepdims=True) + 1e-10)
+            scores = a @ b.T
+            if not np.isfinite(scores).all():
+                continue
+            if min(np.median(scores.max(axis=0)), np.median(scores.max(axis=1))) < 0.56:
+                continue
+            person["seen"].update(other["seen"])
+            features.extend(other["features"])
+            if other["best_area"] > person["best_area"]:
+                person["best_area"] = other["best_area"]
+                person["best_face"] = other["best_face"]
+            del people[other_id]

@@ -21,8 +21,9 @@ def load_detector():
 
 @lru_cache(maxsize=1)
 def load_face_app():
-    app = FaceAnalysis(name="buffalo_l", providers=PROVIDERS)
-    app.prepare(ctx_id=-1, det_size=(640, 640))
+    app = FaceAnalysis(name="buffalo_l", providers=PROVIDERS,
+                       allowed_modules=["detection", "recognition"])
+    app.prepare(ctx_id=-1, det_size=(320, 320))
     return app
 
 
@@ -121,16 +122,12 @@ def extract_face_feature(frame, box):
     # 얼굴 특징 추출
     faces = load_face_app().get(face_img)
 
-    if not faces:
-        return None
-
-    # 가장 큰 얼굴의 특징값 반환
-    face = max(
-        faces,
-        key=lambda f: (
-            (f.bbox[2] - f.bbox[0]) *
-            (f.bbox[3] - f.bbox[1])
-        )
-    )
-
-    return face.embedding
+    # 주변 사람의 특징이 섞이지 않도록 검출 영역 내부의 얼굴만 사용한다.
+    candidates = []
+    for face in faces:
+        left, top, right, bottom = face.bbox
+        cx = x1 + (left + right) / 2
+        cy = y1 + (top + bottom) / 2
+        if box[0] <= cx < box[2] and box[1] <= cy < box[3]:
+            candidates.append(face.embedding)
+    return candidates[0] if len(candidates) == 1 else None
