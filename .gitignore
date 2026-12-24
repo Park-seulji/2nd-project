@@ -1,5 +1,6 @@
 
 # 영상 및 모델 파일
+uploads/
 *.mp4
 *.avi
 *.mov

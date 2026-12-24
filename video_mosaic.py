@@ -36,7 +36,7 @@ def hide(frame, box):
 
 
 # 분석 단계에서 저장한 사람 정보를 이용해 모자이크 처리
-def process_video(video_path, people, selected_ids):
+def process_video(video_path, people, selected_ids, on_progress=None):
 
     cap = cv2.VideoCapture(str(video_path))
 
@@ -89,6 +89,8 @@ def process_video(video_path, people, selected_ids):
                     hide(frame, box)
                 writer.write(frame)
                 pbar.update(1)
+                if on_progress:
+                    on_progress(pbar.n, total_frames)
     finally:
         cap.release()
         writer.release()

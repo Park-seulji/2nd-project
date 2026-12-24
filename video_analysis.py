@@ -9,7 +9,7 @@ MIN_DURATION_SEC = 2
 SAMPLES_PER_SECOND = 6
 
 
-def analyze_faces(video_path):
+def analyze_faces(video_path, on_progress=None):
     cap = cv2.VideoCapture(str(video_path))
     people = {}
     try:
@@ -47,6 +47,10 @@ def analyze_faces(video_path):
                             person["best_face"] = frame[y:d, x:r].copy()
                 index += 1
                 progress.update()
+                if on_progress:
+                    on_progress(index, progress.total)
+        if not index:
+            raise ValueError("읽을 수 있는 영상 프레임이 없습니다.")
     finally:
         cap.release()
 

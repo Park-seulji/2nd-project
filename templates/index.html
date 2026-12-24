@@ -1,26 +1,108 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>영상 얼굴 모자이크</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>영상 얼굴 모자이크</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5fa;color:#20263b;font:16px/1.6 "맑은 고딕",sans-serif;word-break:keep-all}
+main{max-width:760px;margin:6vh auto;padding:20px}
+header{display:flex;align-items:center;gap:12px;font-weight:700;margin-bottom:26px}
+.logo{width:32px;height:32px;border-radius:9px;background:conic-gradient(#5343d4 25%,#9e91ff 0 50%,#7767ee 0 75%,#cec7ff 0);background-size:22px 22px}
+section{background:white;border-radius:26px;padding:clamp(20px,5vw,40px);box-shadow:0 10px 40px #20263b09}
+h1{font-size:clamp(23px,4vw,30px);line-height:1.35;margin:8px 0;letter-spacing:-1px}
+p,small{color:#616980;overflow-wrap:anywhere}
+small{display:block;font-size:14px}
+b,.step{color:#5343d4}
+.step{font-weight:bold;font-size:14px}
+button,a.primary{font:inherit;font-weight:bold;border:0;border-radius:14px;cursor:pointer;background:#5644d8;color:white;padding:13px 23px;text-decoration:none;display:inline-block;text-align:center}
+button:hover,a.primary:hover{background:#402dbb}
+input[type=file]{display:block;width:100%;margin:26px 0 12px;padding:30px 16px;border:2px dashed #cbc6ec;border-radius:18px;background:#fafaff;font:inherit}
+input::file-selector-button{border:0;border-radius:9px;background:#eae6ff;color:#40349a;padding:10px 16px;cursor:pointer;margin-right:12px}
+footer{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap;margin-top:26px}
+progress{width:100%;height:16px;accent-color:#5644d8}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:12px}
+label{display:flex;align-items:center;gap:14px;padding:14px;border:2px solid #e8e9f2;border-radius:18px;cursor:pointer}
+label:has(:checked){background:#f2efff;border-color:#6958db}
+label:hover{border-color:#aca2f4}
+img{width:62px;height:62px;border-radius:50%;object-fit:cover}
+input[type=checkbox]{margin-left:auto;accent-color:#5644d8;width:21px;height:21px}
+.grid+footer{position:sticky;bottom:0;padding:16px 0;background:white}
+.error{color:#ac2542}
+a{color:#5243bf}
+</style>
 </head>
 <body>
-    <h1>영상 얼굴 모자이크</h1>
-    <p>모자이크 처리할 동영상을 업로드하세요.</p>
-
-    <form method="POST" enctype="multipart/form-data">
-        <input type="file" name="video" accept="video/*" required>
-        <button type="submit">영상 업로드</button>
-    </form>
-
-    {% if error %}
-        <p style="color: red;">{{ error }}</p>
-    {% endif %}
-
-    {% if uploaded_filename %}
-        <p>업로드 완료: {{ uploaded_filename }}</p>
-    {% endif %}
+<main>
+<header><span class="logo"></span>영상 얼굴 모자이크</header>
+<section>
+{% if not job %}
+<div class="step">01 / 03　영상 선택</div>
+<h1>모자이크할 영상을 선택하세요</h1>
+<p>영상에서 얼굴을 찾은 뒤, 가리지 않을 사람을 직접 고를 수 있습니다.</p>
+<form method="post" enctype="multipart/form-data">
+<input type="file" name="video" aria-label="동영상 파일" accept=".mp4,.avi,.mov,.mkv" required>
+<small>MP4 · AVI · MOV · MKV</small>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<footer><small>이 PC의 uploads 폴더에 저장됩니다.</small><button>업로드하고 분석하기</button></footer>
+</form>
+{% elif state in ['queued','analyzing','processing'] %}
+<div class="step">{{ job.name }}</div>
+<h1>{{ {'queued':'처리 대기 중','analyzing':'얼굴을 분석하고 있습니다','processing':'모자이크를 적용하고 있습니다'}[state] }}</h1>
+<p id="note">완료되면 자동으로 다음 화면이 열립니다.</p>
+<progress max="100" value="{{ job.progress }}" aria-label="진행률"></progress>
+<b id="pct">{{ job.progress }}%</b>
+<script>
+async function poll(){
+  try {
+    const res=await fetch(location.pathname+'/status',{cache:'no-store'});
+    if(res.status===404){location.replace('/');return}
+    const info=await res.json();
+    if(info.state!=={{ state|tojson }}){location.reload();return}
+    document.querySelector('progress').value=info.progress;
+    document.querySelector('#pct').textContent=info.progress+'%';
+    document.querySelector('#note').textContent='완료되면 자동으로 다음 화면이 열립니다.';
+  } catch {document.querySelector('#note').textContent='서버 연결을 다시 확인하고 있습니다.'}
+  setTimeout(poll,1000);
+}
+poll();
+</script>
+{% elif state=='select' %}
+<div class="step">02 / 03　인물 선택</div>
+<h1>모자이크에서 제외할 사람을 선택하세요</h1>
+<small>{{ job.name }}</small>
+<p>선택하지 않은 사람은 모자이크 처리됩니다. 아무도 선택하지 않으면 검출된 얼굴을 모두 가립니다.</p>
+<form method="post">
+<div class="grid">
+{% for pid,person in job.people.items() %}
+<label>
+<img src="{{ url_for('portrait',token=token,pid=pid) }}" alt="">
+<span>인물 {{ pid }}<small>약 {{ '%.1f'|format(person.duration) }}초 등장</small></span>
+<input type="checkbox" name="person" value="{{ pid }}">
+</label>
+{% else %}
+<p>2초 이상 확인된 인물이 없습니다. 검출된 얼굴 전체에 모자이크를 적용할 수 있습니다.</p>
+{% endfor %}
+</div>
+<footer><b id="count">0명 제외</b><button>모자이크 시작</button></footer>
+</form>
+<script>
+function update(){document.querySelector('#count').textContent=document.querySelectorAll('input:checked').length+'명 제외'}
+document.addEventListener('change',update);update();
+</script>
+{% elif state=='done' %}
+<div class="step">03 / 03　처리 완료</div>
+<h1>결과 영상이 준비됐습니다</h1>
+<small>{{ job.name }}</small>
+<p>결과는 소리 없는 MP4 파일입니다. 공유하기 전에 얼굴이 제대로 가려졌는지 확인하세요.</p>
+<footer><a href="/">다른 영상 선택</a><a class="primary" href="{{ url_for('download',token=token) }}">결과 영상 다운로드</a></footer>
+{% else %}
+<h1>영상을 처리하지 못했습니다</h1>
+<p class="error">{{ job.error }}</p>
+<a href="/">다른 영상 선택</a>
+{% endif %}
+</section>
+</main>
 </body>
 </html>
